@@ -7,3 +7,11 @@ fail2ban_packages:
 fail2ban_action: "firewallcmd-ipset"
 
 firewall_type: firewalld
+
+# Extra firewalld rich rules applied declaratively on the firewalld backend,
+# beyond the portable ufw_rules_allow / ufw_rules_allow_from_hosts /
+# whitelistedips mappings. Each item is a complete firewalld rich rule string.
+# Examples:
+#   - 'rule family="ipv4" source address="10.0.0.0/8" port port="8080" protocol="tcp" accept'
+#   - 'rule protocol value="icmp" drop'
+firewalld_extra_rich_rules: []

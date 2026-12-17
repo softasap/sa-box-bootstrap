@@ -17,6 +17,7 @@
       dest: /etc/fail2ban/action.d/ufw.conf
       mode: "u=rw,g=r,o=r"
     when: fail2ban_action == 'ufw' and ansible_os_family == "Debian"
+    notify: Restart fail2ban
     become: true
     tags:
       - file2ban
@@ -26,15 +27,7 @@
       src: "{{ role_dir }}/templates/security/jail.local.j2"
       dest: /etc/fail2ban/jail.local
       mode: "u=rw,g=r,o=r"
-    become: true
-    tags:
-      - file2ban
-
-  - name: SSH |  reload fail2ban
-    ansible.builtin.service:
-      name: fail2ban
-      state: restarted
-      enabled: yes
+    notify: Restart fail2ban
     become: true
     tags:
       - file2ban

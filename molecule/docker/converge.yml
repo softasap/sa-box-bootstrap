@@ -1,0 +1,77 @@
+---
+# RULE: no play-level become. The role must never inherit global root —
+# role tasks declare become: true individually where they need it.
+# (Connection user in these containers is root anyway, but keep the shape
+# identical to the default scenario so the rule holds everywhere.)
+- name: Converge
+  hosts: all
+
+  vars:
+    ansible_python_interpreter: auto
+
+  pre_tasks:
+    - name: Include default vars
+      ansible.builtin.include_vars:
+        file: "../default/vars/molecule_vars.yml"
+
+    # geerlingguy containers ship without sshd — the role's hardening
+    # targets /etc/ssh/sshd_config, so the file must exist to be configured.
+    - name: Install openssh-server (hardening target)
+      ansible.builtin.package:
+        name: openssh-server
+        state: present
+      become: true
+      retries: 5
+      delay: 30
+      register: ssh_install
+      until: ssh_install is not failed
+
+    # Minimal EL/Rocky images generate ssh host keys on first systemd boot, not
+    # on package install; the verify `sshd -t` needs them. `ssh-keygen -A` only
+    # creates missing keys, so it is a no-op where keys already exist.
+    - name: Ensure SSH host keys exist
+      ansible.builtin.command: ssh-keygen -A
+      become: true
+      changed_when: false
+
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Display OS family
+      ansible.builtin.debug:
+        var: ansible_os_family
+
+    # geerlingguy images ship with empty/stale apt lists — refresh before the
+    # role installs packages. cache_valid_time keeps idempotence green;
+    # retries ride out unattended-upgrades holding the dpkg lock.
+    # This pre_task carries its own become: it is NOT inherited by the role.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+      when: ansible_pkg_mgr == 'apt'
+
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test | default('role_under_test') }}"
+      vars:
+        deploy_user: "{{ box_deploy_user }}"
+        deploy_user_authorized_key_lines: "{{ box_deploy_user_authorized_key_lines }}"
+        option_skip_deploy_sudo_password: true
+        hostname: "{{ targethost | default(ansible_hostname) }}"
+        timezone: "Europe/Kyiv"
+
+        option_copy_initial_authorized_keys: false
+        option_enforce_ssh_keys_login: true
+        option_file2ban: false
+        option_firewall: false
+        option_monit: false
+
+        docker_test: true

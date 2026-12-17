@@ -1,5 +1,23 @@
 ---
-- hosts: localhost
-  remote_user: root
-  roles:
-    - sa-box-bootstrap
+# Legacy direct-playbook test entry point (not used by molecule).
+# The role name is never hardcoded: pass it via extra vars, e.g.
+#   ansible-playbook -i localhost, -e role_under_test=sa_box_bootstrap tests/test.yml
+# Molecule scenarios use include_role the same way (see molecule/*/converge.yml).
+- name: Test role under test
+  hosts: all
+  vars:
+    ansible_python_interpreter: auto
+
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"
+      vars:
+        deploy_user: ubuntu
+        deploy_user_authorized_key_lines:
+          - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDkDkJR4F63sqioKgoBtMSCx5gbfTwlz1qmLrzszPOvM testkey"
+        option_skip_deploy_sudo_password: true
+        option_enforce_ssh_keys_login: false
+        option_file2ban: false
+        option_firewall: false
+        option_monit: false

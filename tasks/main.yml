@@ -1,21 +1,21 @@
 ---
 # tasks file for sa-box-bootstrap
-  - name: Hint
+  - name: Hint | option_ufw renamed to option_firewall
     ansible.builtin.debug:
       msg: "================ 'option_ufw' renamed to option_firewall ================ "
     when: option_ufw is defined
 
 
-  - name: Hint
+  - name: Hint | distribution context
     ansible.builtin.debug:
       msg: >
         Trying to use defaults {{ (override_os_family is defined)
-        | ternary(override_os_family,ansible_os_family) | lower }}.yml
+        | ternary(override_os_family, ansible_os_family) | lower }}.yml
         with distribution tasks {{ (override_os_family is defined)
-        | ternary(override_os_family,ansible_os_family) | lower }}.yml
+        | ternary(override_os_family, ansible_os_family) | lower }}.yml
 
   - name: Try to include distribution specific vars
-    include_vars: "{{ item }}"
+    ansible.builtin.include_vars: "{{ item }}"
     with_first_found:
       - files:
           - "{{ role_dir }}/defaults/{{ (override_os_family is defined) | ternary(override_os_family,ansible_os_family) | lower }}.yml"
@@ -33,43 +33,36 @@
 
 
   - name: For Debian
+    when: ansible_os_family == "Debian"
     block:
 
-    - name: Bootstrap | check apt last update
-      ansible.builtin.stat:
-        path: /var/cache/apt
-      register: apt_cache_stat
+    - name: Bootstrap | Refresh apt cache if stale
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
       become: true
-
-    - name: Bootstrap | Update apt if needed
-      ansible.builtin.apt: update_cache=yes
-      when: ansible_date_time.epoch|float - apt_cache_stat.stat.mtime > 60*60*12
-      become: true
-      tags:
-        - skip_ansible_lint
-
-    when: ansible_os_family == "Debian"
 
 # #####################3
 
-  - name: Bootstrap | Sets correctly hostname
+  - name: Bootstrap | Set hostname in /etc/hosts
     ansible.builtin.lineinfile:
       dest: /etc/hosts
       line: "127.0.0.1 {{ hostname }}"
     become: true
 
-  - name: Bootstrap | Sets correctly hostname
-    shell: hostname {{ hostname }}
-    ignore_errors: true
+  - name: Bootstrap | Set hostname
+    # The hostname module writes /etc/hostname AND applies the kernel
+    # hostname (idempotent, Alpine/busybox aware) — replaces the old
+    # never-idempotent `shell: hostname` + lineinfile pair.
+    ansible.builtin.hostname:
+      name: "{{ hostname }}"
     become: true
-    tags:
-      - skip_ansible_lint
 
-  - name: Bootstrap | Remove domain from hostname, if it was passed like full domain
-    ansible.builtin.lineinfile:
-      dest:     /etc/hostname
-      regexp:   "^[A-Za-z]*.*"
-      line:     "{{ hostname }}"
+  - name: Bootstrap | Install tzdata (Alpine minimal images ship without it)
+    ansible.builtin.package:
+      name: tzdata
+      state: present
+    when: ansible_os_family == "Alpine"
     become: true
 
   - name: Bootstrap | Set default timezone to {{ timezone }}
@@ -80,25 +73,26 @@
   - name: Bootstrap | Reconfigure timezone data
     ansible.builtin.command: dpkg-reconfigure -f noninteractive tzdata
     when: ansible_os_family == "Debian"
+    changed_when: false
     become: true
 
   - name: Bootstrap | Address cloud-init - change 127.0.1.1 to real eth0 IP address
     ansible.builtin.lineinfile:
       dest:     /etc/hosts
       regexp:   '^127\.0\.1\.1(.*)$'
-      line:     'ansible_eth0.ipv4.address\1'
-      backrefs: yes
+      line:     '{{ ansible_default_ipv4.address | default(''127.0.1.1'') }}\1'
+      backrefs: true
     become: true
 
   - name: Option firewall
     ansible.builtin.include_tasks: "tasks_{{ firewall_type }}.yml"
-    when: option_firewall
+    when: option_firewall and firewall_type | default('none') != 'none'
 
   - name: Option_monit
     ansible.builtin.include_tasks: "tasks_monit.yml"
     when: option_monit
 
-  - name: Hint
+  - name: Hint | About to create deployment user
     ansible.builtin.debug:
       msg: "About to create deployment user {{ deploy_user }}"
 
@@ -132,10 +126,11 @@
     ansible.builtin.fail:
       msg: >
         If you enforce SSH key security - it is obligatory to provide at least one authorized key
-        in deploy_user_authorized_keys
+        in deploy_user_authorized_keys or deploy_user_authorized_key_lines
     when: >
       option_enforce_ssh_keys_login and
-      ( deploy_user_authorized_keys is not defined or deploy_user_authorized_keys|length == 0 )
+      ( deploy_user_authorized_keys is not defined or deploy_user_authorized_keys|length == 0 ) and
+      ( deploy_user_authorized_key_lines is not defined or deploy_user_authorized_key_lines|length == 0 )
 
   - name: SSH | Enforce SSH keys security
     ansible.builtin.lineinfile:
@@ -145,17 +140,10 @@
       insertafter: "{{ item.insertafter | default('EOF') }}"
     with_items: "{{ sshd_config_lines | default([]) }}"
     when: option_enforce_ssh_keys_login
+    notify: Restart sshd
     become: true
     tags: ssh
 
   - name: SSH | Turn file2ban on
     ansible.builtin.include_tasks: "tasks_fail2ban.yml"
     when: option_file2ban
-
-  - name: SSH | Restart SSHD
-    ansible.builtin.service:
-      name: sshd
-      state: restarted
-    when: option_enforce_ssh_keys_login and docker_test is not defined
-    become: true
-    tags: ssh

@@ -1,6 +1,0 @@
-ansible==7.1.0
-ansible-compat==2.2.7
-ansible-core==2.14.1
-ansible-lint==6.10.0
-virtualenvwrapper==4.8.4
-yamllint==1.28.0

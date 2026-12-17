@@ -1,0 +1,25 @@
+---
+# Idempotence pattern: install/config tasks notify these handlers instead of
+# carrying always-changed `state: restarted` tasks. Monit/sshd restarts are
+# skipped under docker_test (containers may lack a functioning init system).
+  - name: Restart sshd
+    # Ubuntu 24.04 has no sshd.service unit (ssh.service); Debian keeps the
+    # sshd alias; Alpine/OpenRC uses sshd. Pick per family.
+    ansible.builtin.service:
+      name: "{{ 'ssh' if ansible_os_family == 'Debian' else 'sshd' }}"
+      state: restarted
+    when: docker_test is not defined
+    become: true
+
+  - name: Restart monit
+    ansible.builtin.service:
+      name: monit
+      state: restarted
+    when: docker_test is not defined
+    become: true
+
+  - name: Restart fail2ban
+    ansible.builtin.service:
+      name: fail2ban
+      state: restarted
+    become: true

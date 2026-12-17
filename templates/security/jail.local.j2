@@ -6,7 +6,7 @@ port     = ssh
 
 filter   = sshd
 
-logpath  = /var/log/auth.log
+logpath  = {{ '/var/log/messages' if ansible_os_family == 'Alpine' else '/var/log/auth.log' }}
 
 action   = {{ fail2ban_action }}
 
