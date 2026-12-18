@@ -1,0 +1,18 @@
+---
+# Alpine: no ufw (firewall stays off), busybox userland needs shadow for
+# user/group modules, fail2ban/monit come from the apk community repo.
+deploy_user_group: 'wheel'
+
+deploy_deps:
+  - sudo
+  - shadow
+  - bash
+
+fail2ban_packages:
+  - fail2ban
+
+fail2ban_action: "iptables-multiport"
+
+firewall_type: none
+
+monit_version: default

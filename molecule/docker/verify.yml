@@ -1,0 +1,112 @@
+---
+# Verify playbook for the docker scenario.
+# The docker converge keeps firewall/monit/fail2ban disabled (docker_test:
+# true), so acceptance here covers deploy user/keys/sudoers/hostname/sshd
+# hardening — no service asserts (restart handlers are docker_test-gated).
+- name: Verify role under test (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Load molecule vars
+      ansible.builtin.include_vars:
+        file: "../default/vars/molecule_vars.yml"
+
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Deploy user facts
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ box_deploy_user }}"
+
+    - name: Verify | Deploy user group membership
+      # Group membership lives in the group database, not the GECOS field.
+      ansible.builtin.getent:
+        database: group
+        key: sudo
+        split: ":"
+      failed_when: false
+
+    - name: Verify | Wheel group membership on non-Debian families (Rocky)
+      ansible.builtin.getent:
+        database: group
+        key: wheel
+        split: ":"
+      failed_when: false
+      when: ansible_os_family != "Debian"
+
+    - name: Verify | Assert deploy user exists and is a sudoer
+      ansible.builtin.assert:
+        that:
+          - "box_deploy_user in ansible_facts.getent_passwd"
+          - "box_deploy_user in (ansible_facts.getent_group['sudo'][2] | default('')).split(',') or box_deploy_user in (ansible_facts.getent_group['wheel'][2] | default('')).split(',')"
+        fail_msg: "deploy user {{ box_deploy_user }} missing or not in the sudo group"
+
+    - name: Verify | Read sudoers
+      ansible.builtin.slurp:
+        src: /etc/sudoers
+      register: verify_sudoers
+
+    - name: Verify | Assert NOPASSWD sudoers entry for deploy group
+      ansible.builtin.assert:
+        that:
+          - "'%' ~ box_deploy_user ~ ' ALL=(ALL) NOPASSWD:ALL' in verify_sudoers.content | b64decode"
+        fail_msg: "sudoers NOPASSWD entry for %{{ box_deploy_user }} missing"
+
+    - name: Verify | Read authorized_keys
+      ansible.builtin.slurp:
+        src: "/home/{{ box_deploy_user }}/.ssh/authorized_keys"
+      register: verify_authorized_keys
+
+    - name: Verify | Assert provisioned key line present
+      ansible.builtin.assert:
+        that:
+          - "box_deploy_user_authorized_key_lines[0] in verify_authorized_keys.content | b64decode"
+        fail_msg: "expected authorized key line missing for {{ box_deploy_user }}"
+
+    - name: Verify | Read /etc/hostname
+      ansible.builtin.slurp:
+        src: /etc/hostname
+      register: verify_etc_hostname
+
+    - name: Verify | Assert hostname file matches kernel hostname
+      ansible.builtin.assert:
+        that:
+          - "verify_etc_hostname.content | b64decode | trim == ansible_hostname"
+        fail_msg: "/etc/hostname is '{{ verify_etc_hostname.content | b64decode | trim }}', kernel hostname is {{ ansible_hostname }}"
+
+    - name: Verify | Read sshd_config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: verify_sshd_config
+
+    - name: Verify | Assert sshd hardening lines present
+      ansible.builtin.assert:
+        that:
+          - "'PermitRootLogin no' in verify_sshd_config.content | b64decode"
+          - "'PasswordAuthentication no' in verify_sshd_config.content | b64decode"
+        fail_msg: "sshd_config is not hardened (PermitRootLogin/PasswordAuthentication)"
+
+    - name: Verify | Assert sshd config is valid
+      ansible.builtin.command: /usr/sbin/sshd -t
+      register: verify_sshd_syntax
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Assert sshd -t exit code
+      ansible.builtin.assert:
+        that:
+          - verify_sshd_syntax.rc == 0
+        fail_msg: "sshd config is invalid: {{ verify_sshd_syntax.stderr }}"
+
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert sudo present
+      ansible.builtin.assert:
+        that:
+          - "'sudo' in ansible_facts.packages"
+        fail_msg: "sudo not installed"

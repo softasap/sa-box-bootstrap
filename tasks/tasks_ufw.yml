@@ -12,9 +12,30 @@
     tags:
       - ufw
 
-  - name: UFW | Reset it
+  - name: UFW | Check reset flag
+    ansible.builtin.stat:
+      path: /etc/ufw/bootstrap-reset-done
+    register: ufw_reset_flag
+    tags:
+      - ufw
+
+  - name: UFW | Reset it (first run only)
+    # `state: reset` wipes all rules, forcing every rule task after it to
+    # report changed — the chain is never idempotent if reset runs every
+    # time. Reset is a first-run clean-slate op: guard it with a flag file.
     community.general.ufw:
       state: reset
+    when: not ufw_reset_flag.stat.exists
+    become: true
+    tags:
+      - ufw
+
+  - name: UFW | Mark reset done
+    ansible.builtin.file:
+      path: /etc/ufw/bootstrap-reset-done
+      state: touch
+      mode: "0644"
+    when: not ufw_reset_flag.stat.exists
     become: true
     tags:
       - ufw
