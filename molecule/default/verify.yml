@@ -1,0 +1,243 @@
+---
+# Verify playbook for sa_box_bootstrap — post-provision acceptance tests.
+# Runs as part of `molecule test` after converge + idempotence.
+# Absolute binary paths throughout: the vagrant user's PATH lacks sbin.
+- name: Verify role under test
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Load molecule vars
+      ansible.builtin.include_vars:
+        file: "vars/molecule_vars.yml"
+
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    # --- deploy user + sudoers ---
+    - name: Verify | Deploy user facts
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ box_deploy_user }}"
+
+    - name: Verify | Deploy user group membership
+      # Group membership lives in the group database, not the GECOS field.
+      ansible.builtin.getent:
+        database: group
+        key: sudo
+        split: ":"
+      failed_when: false
+
+    - name: Verify | Wheel group membership on non-Debian families (Alpine, RedHat)
+      ansible.builtin.getent:
+        database: group
+        key: wheel
+        split: ":"
+      failed_when: false
+      when: ansible_os_family != "Debian"
+
+    - name: Verify | Assert deploy user exists and is a sudoer
+      ansible.builtin.assert:
+        that:
+          - "box_deploy_user in ansible_facts.getent_passwd"
+          - "box_deploy_user in (ansible_facts.getent_group['sudo'][2] | default('')).split(',') or box_deploy_user in (ansible_facts.getent_group['wheel'][2] | default('')).split(',')"
+        fail_msg: "deploy user {{ box_deploy_user }} missing or not in the sudo group"
+
+    - name: Verify | Read sudoers
+      ansible.builtin.slurp:
+        src: /etc/sudoers
+      register: verify_sudoers
+
+    - name: Verify | Assert NOPASSWD sudoers entry for deploy group
+      ansible.builtin.assert:
+        that:
+          - "'%' ~ box_deploy_user ~ ' ALL=(ALL) NOPASSWD:ALL' in verify_sudoers.content | b64decode"
+        fail_msg: "sudoers NOPASSWD entry for %{{ box_deploy_user }} missing"
+
+    # --- authorized keys ---
+    - name: Verify | Read authorized_keys
+      ansible.builtin.slurp:
+        src: "/home/{{ box_deploy_user }}/.ssh/authorized_keys"
+      register: verify_authorized_keys
+
+    - name: Verify | Assert provisioned key line present
+      ansible.builtin.assert:
+        that:
+          - "box_deploy_user_authorized_key_lines[0] in verify_authorized_keys.content | b64decode"
+        fail_msg: "expected authorized key line missing for {{ box_deploy_user }}"
+
+    # --- hostname ---
+    - name: Verify | Read /etc/hostname
+      ansible.builtin.slurp:
+        src: /etc/hostname
+      register: verify_etc_hostname
+
+    - name: Verify | Assert hostname file matches kernel hostname
+      ansible.builtin.assert:
+        that:
+          - "verify_etc_hostname.content | b64decode | trim == ansible_hostname"
+        fail_msg: "/etc/hostname is '{{ verify_etc_hostname.content | b64decode | trim }}', kernel hostname is {{ ansible_hostname }}"
+
+    - name: Verify | Read /etc/hosts
+      ansible.builtin.slurp:
+        src: /etc/hosts
+      register: verify_hosts_file
+
+    - name: Verify | Assert hosts entry for hostname present
+      ansible.builtin.assert:
+        that:
+          - "'127.0.0.1 ' ~ ansible_hostname in verify_hosts_file.content | b64decode"
+        fail_msg: "127.0.0.1 {{ ansible_hostname }} missing from /etc/hosts"
+
+    # --- timezone ---
+    # Debian family: /etc/timezone (Ubuntu, older Debian); some newer Debian
+    # images only maintain the /etc/localtime symlink — check both.
+    - name: Verify | Read /etc/localtime link (Debian family)
+      ansible.builtin.stat:
+        path: /etc/localtime
+        get_checksum: false
+      register: verify_localtime_deb
+      when: ansible_os_family == "Debian"
+
+    - name: Verify | Read /etc/timezone (Debian family, if present)
+      ansible.builtin.slurp:
+        src: /etc/timezone
+      register: verify_timezone
+      failed_when: false
+      when: ansible_os_family == "Debian"
+
+    - name: Verify | Assert timezone is Europe/Kyiv (Debian family)
+      ansible.builtin.assert:
+        that:
+          - "verify_timezone.content is defined and 'Europe/Kyiv' in verify_timezone.content | b64decode or verify_localtime_deb.stat.lnk_source is defined and 'Europe/Kyiv' in verify_localtime_deb.stat.lnk_source"
+        fail_msg: "timezone is not Europe/Kyiv on {{ ansible_distribution }}"
+      when: ansible_os_family == "Debian"
+
+    - name: Verify | Read /etc/localtime link (Alpine)
+      ansible.builtin.command: readlink /etc/localtime
+      changed_when: false
+      when: ansible_os_family == "Alpine"
+      register: verify_localtime
+
+    - name: Verify | Assert timezone is Europe/Kyiv (Alpine)
+      ansible.builtin.assert:
+        that:
+          - "'Europe/Kyiv' in verify_localtime.stdout"
+        fail_msg: "Alpine timezone is {{ verify_localtime.stdout }}, expected Europe/Kyiv"
+      when: ansible_os_family == "Alpine"
+
+    # --- sshd hardening ---
+    - name: Verify | Read sshd_config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: verify_sshd_config
+
+    - name: Verify | Assert sshd hardening lines present
+      ansible.builtin.assert:
+        that:
+          - "'PermitRootLogin no' in verify_sshd_config.content | b64decode"
+          - "'PasswordAuthentication no' in verify_sshd_config.content | b64decode"
+        fail_msg: "sshd_config is not hardened (PermitRootLogin/PasswordAuthentication)"
+
+    - name: Verify | Assert sshd config is valid
+      ansible.builtin.command: /usr/sbin/sshd -t
+      register: verify_sshd_syntax
+      changed_when: false
+
+    - name: Verify | Assert sshd -t exit code
+      ansible.builtin.assert:
+        that:
+          - verify_sshd_syntax.rc == 0
+        fail_msg: "sshd config is invalid: {{ verify_sshd_syntax.stderr }}"
+
+    # --- packages ---
+    - name: Verify | Gather package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert core packages present (Debian family)
+      ansible.builtin.assert:
+        that:
+          - "'sudo' in ansible_facts.packages"
+          - "'monit' in ansible_facts.packages"
+          - "'fail2ban' in ansible_facts.packages"
+          - "'ufw' in ansible_facts.packages"
+        fail_msg: "expected packages missing on {{ ansible_os_family }}"
+      when: ansible_os_family == "Debian"
+
+    - name: Verify | Assert core packages present (Alpine)
+      ansible.builtin.assert:
+        that:
+          - "'sudo' in ansible_facts.packages"
+          - "'shadow' in ansible_facts.packages"
+          - "'monit' in ansible_facts.packages"
+          - "'fail2ban' in ansible_facts.packages"
+        fail_msg: "expected packages missing on Alpine"
+      when: ansible_os_family == "Alpine"
+
+    - name: Verify | Assert fail2ban jail config deployed
+      ansible.builtin.stat:
+        path: /etc/fail2ban/jail.local
+      register: verify_jail
+
+    - name: Verify | Assert jail.local exists
+      ansible.builtin.assert:
+        that:
+          - verify_jail.stat.exists
+        fail_msg: "/etc/fail2ban/jail.local missing"
+
+    # --- services: systemd (Debian family) ---
+    - name: Verify | Gather service facts (Debian family)
+      ansible.builtin.service_facts:
+      when: ansible_os_family == "Debian"
+
+    - name: Verify | Assert monit and ssh running (Debian family)
+      ansible.builtin.assert:
+        that:
+          - "ansible_facts.services['monit.service'] is defined and ansible_facts.services['monit.service'].state == 'running'"
+          - "(ansible_facts.services['ssh.service'] is defined and ansible_facts.services['ssh.service'].state == 'running') or (ansible_facts.services['sshd.service'] is defined and ansible_facts.services['sshd.service'].state == 'running')"
+        fail_msg: "monit or ssh not running"
+      when: ansible_os_family == "Debian"
+
+    # --- services: OpenRC (Alpine) ---
+    - name: Verify | Check monit service (Alpine)
+      ansible.builtin.command: rc-service monit status
+      changed_when: false
+      when: ansible_os_family == "Alpine"
+      register: verify_monit_alpine
+
+    - name: Verify | Assert monit started (Alpine)
+      ansible.builtin.assert:
+        that:
+          - "'started' in verify_monit_alpine.stdout"
+        fail_msg: "monit not started on Alpine"
+      when: ansible_os_family == "Alpine"
+
+    - name: Verify | Check sshd service (Alpine)
+      ansible.builtin.command: rc-service sshd status
+      changed_when: false
+      when: ansible_os_family == "Alpine"
+      register: verify_sshd_alpine
+
+    - name: Verify | Assert sshd started (Alpine)
+      ansible.builtin.assert:
+        that:
+          - "'started' in verify_sshd_alpine.stdout"
+        fail_msg: "sshd not started on Alpine"
+      when: ansible_os_family == "Alpine"
+
+    # --- firewall (Debian family) ---
+    - name: Verify | UFW status (Debian family)
+      ansible.builtin.command: /usr/sbin/ufw status
+      register: verify_ufw
+      changed_when: false
+      when: ansible_os_family == "Debian"
+
+    - name: Verify | Assert ufw enabled and allows ssh
+      ansible.builtin.assert:
+        that:
+          - "'Status: active' in verify_ufw.stdout"
+          - "'22' in verify_ufw.stdout"
+        fail_msg: "ufw is not active or ssh (22) not allowed"
+      when: ansible_os_family == "Debian"

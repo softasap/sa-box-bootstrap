@@ -1,30 +1,65 @@
 ---
+# RULE: no play-level become. The role must never inherit global root —
+# role tasks declare become: true individually where they need it.
+# Pre-tasks needing root (apt cache refresh) carry their own become: true,
+# which is NOT inherited by include_role.
 - name: Converge
   hosts: all
 
   pre_tasks:
-    - ansible.builtin.debug: msg="Pre tasks section for {{ansible_host}}"
+    # Fresh generic boxes can self-reboot mid-run when converge collides
+    # with first-boot cloud-init activity — wait for it to settle first.
+    - name: Wait for cloud-init to settle on freshly created boxes
+      ansible.builtin.shell: timeout 300 cloud-init status --wait || true
+      changed_when: false
+      failed_when: false
 
-    - ansible.builtin.set_fact:
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Pre tasks debug
+      ansible.builtin.debug:
+        msg: "Pre tasks section for {{ ansible_host }}"
+
+    - name: Set default facts
+      ansible.builtin.set_fact:
         remote_ip_address: "{{ ansible_host }}"
 
-    - include_vars: "playbook_vars.yml"
+    - name: Include default vars
+      ansible.builtin.include_vars:
+        file: "vars/molecule_vars.yml"
 
-  roles:
-    - {
-        role: "sa_box_bootstrap",
-        deploy_user: "{{ box_deploy_user }}",
-        deploy_user_authorized_keys: "{{ box_deploy_authorized_keys }}",
-        deploy_user_authorized_key_lines: "{{ box_deploy_user_authorized_key_lines }}",
-        deploy_user_sudo_password: "{{ box_deploy_pass | password_hash('sha512') }}",
-        option_skip_deploy_sudo_password: "{{ True if (box_deploy_pass == \"\") else False }}",
-        ufw_rules_allow_from_hosts: "{{ box_ufw_rules_allow_from_hosts }}",
-        hostname: "{{ targethost | default(ansible_hostname) }}",
-        community.general.timezone: "Europe/Kiev",
+    # cloud images ship months-old apt lists — refresh before the role
+    # installs packages. cache_valid_time keeps idempotence green;
+    # retries ride out unattended-upgrades holding the dpkg lock.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+      when: ansible_pkg_mgr == 'apt'
 
-        option_copy_initial_authorized_keys: true,
-        option_enforce_ssh_keys_login: false,
-        option_file2ban: true,
-        option_ufw: true,
+  tasks:
+    - name: Apply role under test
+      ansible.builtin.include_role:
+        name: "{{ role_under_test }}"
+      vars:
+        deploy_user: "{{ box_deploy_user }}"
+        deploy_user_authorized_keys: "{{ box_deploy_authorized_keys }}"
+        deploy_user_authorized_key_lines: "{{ box_deploy_user_authorized_key_lines }}"
+        deploy_user_sudo_password: "{{ box_deploy_pass | password_hash('sha512') }}"
+        option_skip_deploy_sudo_password: "{{ True if (box_deploy_pass == \"\") else False }}"
+        ufw_rules_allow_from_hosts: "{{ box_ufw_rules_allow_from_hosts }}"
+        hostname: "{{ targethost | default(ansible_hostname) }}"
+        timezone: "Europe/Kyiv"
+
+        option_copy_initial_authorized_keys: true
+        option_enforce_ssh_keys_login: true
+        option_file2ban: true
+        option_firewall: true
         option_monit: true
-      }

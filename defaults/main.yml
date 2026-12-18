@@ -3,7 +3,7 @@
   root_dir: "{{ role_path }}"
   role_dir: "{{ role_path }}"
 
-# timezone: "Europe/Kiev"
+# timezone: "Europe/Kyiv"
 
   hostname: "{{ ansible_host_name | default(ansible_nodename) }}"
 
@@ -55,11 +55,12 @@
     #    }
 
 
+  # Modern OpenSSH (9.x) compatible hardening lines.
+  # 'Protocol', 'RSAAuthentication', 'ChallengeResponseAuthentication' were
+  # dropped — they are unknown/deprecated directives that break `sshd -t`.
   sshd_config_lines:
-    - {regexp: "^Protocol.*", line: "Protocol 2"}
     - {regexp: "^PermitRootLogin.*", line: "PermitRootLogin no"}
-    - {regexp: "^RSAAuthentication.*", line: "RSAAuthentication yes"}
     - {regexp: "^PubkeyAuthentication.*", line: "PubkeyAuthentication yes"}
-    - {regexp: "^ChallengeResponseAuthentication.*", line: "ChallengeResponseAuthentication no"}
+    - {regexp: "^KbdInteractiveAuthentication.*", line: "KbdInteractiveAuthentication no"}
     - {regexp: "^PasswordAuthentication.*", line: "PasswordAuthentication no"}
     - {regexp: "^MaxAuthTries.*", line: "MaxAuthTries 3"}

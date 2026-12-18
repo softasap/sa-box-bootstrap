@@ -1,4 +1,5 @@
 - name: Monit | Debian install
+  when: ansible_os_family == "Debian"
   block:
 
   - name: Monit | Check if is installed
@@ -11,11 +12,13 @@
       - monit
 
   - name: Monit | package dependencies
+    # Only needed for the dormant source-build path (monit_version != default)
     ansible.builtin.apt:
       pkg:
         - libssl-dev
         - build-essential
       state: present
+    when: monit_check_deb.rc == 1 and monit_version != "default"
     become: true
     retries: 3
     register: result
@@ -44,18 +47,21 @@
         ansible.builtin.command: ./config
         args:
           chdir: /usr/src/openssl-1.0.2p
+        changed_when: false
         become: true
 
       - name: Monit | Make
         ansible.builtin.command: make
         args:
           chdir: /usr/src/openssl-1.0.2p
+        changed_when: false
         become: true
 
       - name: Monit | make install
         ansible.builtin.command: make install
         args:
           chdir: /usr/src/openssl-1.0.2p
+        changed_when: false
         become: true
 
   - name: Monit | Download
@@ -82,7 +88,9 @@
       pkg: monit
       state: present
       update_cache: true
+      cache_valid_time: 86400
     when: monit_check_deb.rc == 1 and monit_version == "default"
+    notify: Restart monit
     retries: 3
     register: result
     until: not result.failed
@@ -90,9 +98,8 @@
     tags:
       - monit
 
-  when: ansible_os_family == "Debian"
-
 - name: Monit | Install from packages
+  when: ansible_os_family != "Debian"
   block:
 
   - name: Install monit from packages
@@ -102,14 +109,13 @@
     retries: 3
     register: result
     until: not result.failed
+    notify: Restart monit
     become: true
     tags:
       - monit
 
-  when: ansible_os_family != "Debian"
 
-
-- name: Monit | Ensure conf dir do exist
+- name: Monit | Ensure conf dirs exist
   ansible.builtin.file:
     path: "{{ item }}"
     state: "directory"
@@ -119,6 +125,7 @@
   with_items:
     - /etc/monit/conf-available
     - /etc/monit/conf-enabled
+  notify: Restart monit
   become: true
   tags:
     - monit
@@ -127,20 +134,19 @@
   ansible.builtin.file:
     path: "/etc/monit/conf.d"
     state: "absent"
-  with_items:
-    - /etc/monit/conf-available
-    - /etc/monit/conf-enabled
   become: true
   tags:
     - monit
 
-- name: Monit | Restart
+- name: Monit | Ensure service is enabled and running
+  # `state: started` is idempotent (no change when already running) and
+  # covers Alpine/OpenRC, where package install does NOT auto-start the
+  # service. Restart on config change stays handler-driven.
   ansible.builtin.service:
     name: monit
-    enabled: "yes"
-    state: restarted
+    enabled: true
+    state: started
   become: true
   when: docker_test is not defined
   tags:
     - monit
-    - update

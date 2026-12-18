@@ -1,31 +1,42 @@
-init-local:
-	PIPENV_NO_INHERIT=True  pipenv --python=$(shell conda run -n py39 which python) --no-site-package
-lint-sarif:
-	ansible-lint -f sarif > result.sarif
+init:
+	poetry install
 
-update-from-requirements:
-	pipenv install -r ./molecule/requirements-dev.txt
+vagrant-login:
+	poetry run molecule login -s default
 
-molecule-docker-centos7:
+# Default libvirt-backed test (KVM/QEMU). Requires vagrant + vagrant-libvirt.
+molecule-libvirt:
+	MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) poetry run molecule test -s default
+
+molecule-libvirt-converge:
+	MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) poetry run molecule converge -s default
+
+molecule-docker:
 	ansible-galaxy collection install community.docker
-	MOLECULE_DISTRO=centos7 MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) molecule converge -s docker
+	MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) poetry run molecule test -s docker
 
-molecule-docker-fedora33:
-	ansible-galaxy collection install community.docker
-	MOLECULE_DISTRO=fedora33 MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) molecule converge -s docker
+# GitHub owner/repo slug. The GitHub repository uses a dashed name
+# (softasap/sa-box-bootstrap) while the Ansible role / local directory use
+# underscores (sa_box_bootstrap); derive the real slug from the git origin so
+# the gh CLI and the secret/workflow API calls target the correct repository.
+# `$$` escapes the shell `$` for Make; `%` is the sed delimiter (the ERE
+# pattern uses `|` for alternation; `#` is avoided as Make treats it as a comment).
+GITHUB_REPO := $(shell git remote get-url origin | sed -E 's%(git@github.com:|https://github.com/)%%; s%\.git$$%%')
 
-molecule-docker-xenial:
-	ansible-galaxy collection install community.docker
-	MOLECULE_DISTRO=ubuntu1604 MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) molecule converge -s docker
+# Galaxy release automation. API key lives in the pass backend and is synced
+# to the GitHub repo secret GALAXY_API_KEY (used by .github/workflows/release.yml).
+galaxy-secret:
+	pass show psst/softasap/ansible/galaxy_api_key | gh secret set GALAXY_API_KEY -R $(GITHUB_REPO)
 
-molecule-docker-beaver:
-	ansible-galaxy collection install community.docker
-	MOLECULE_DISTRO=ubuntu1804 MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) molecule converge -s docker
+galaxy-secret-check:
+	gh secret list -R $(GITHUB_REPO) | grep -q GALAXY_API_KEY && echo "GALAXY_API_KEY present" || (echo "GALAXY_API_KEY missing — run: make galaxy-secret"; exit 1)
 
-molecule-docker-focal:
-	ansible-galaxy collection install community.docker
-	MOLECULE_DISTRO=ubuntu2004 MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) molecule converge -s docker
+# Pre-push gate: workflows disabled through inactivity never run on push.
+workflows-enable:
+	gh workflow enable ci.yml -R $(GITHUB_REPO) || true
+	gh workflow enable release.yml -R $(GITHUB_REPO) || true
+	gh workflow list -R $(GITHUB_REPO) --all
 
-molecule-docker-jammy:
-	ansible-galaxy collection install community.docker
-	MOLECULE_DISTRO=ubuntu2204 MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) molecule converge -s docker
+# Push-triggered workflows don't fire on enable alone — empty commit does.
+ci-trigger:
+	git commit --allow-empty -m "chore: trigger CI" && git push origin HEAD

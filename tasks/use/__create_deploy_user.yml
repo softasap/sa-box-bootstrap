@@ -14,8 +14,9 @@
       msg: "POSSIBLE FILTER -  | password_hash('sha512') "
 
   - name: Deploy User | Dependencies
+    # deploy_deps: family-specific (Alpine needs shadow for user/group modules)
     ansible.builtin.package:
-      name: "sudo"
+      name: "{{ deploy_deps | default(['sudo']) }}"
       state: "present"
     retries: 3
     register: result
@@ -56,15 +57,38 @@
     tags:
      - deployer
 
-  - name: Deploy User | Copy authorized_keys from {{ ansible_user_id }}
-    ansible.builtin.command: cp /home/{{ ansible_user_id }}/.ssh/authorized_keys {{ home }}/.ssh/authorized_keys
+  - name: Deploy User | Check deploy user key presence
+    ansible.builtin.stat:
+      path: "{{ home }}/.ssh/authorized_keys"
     become: true
-    when: option_copy_initial_authorized_keys and check_authorized_keys.stat.exists
+    when: option_copy_initial_authorized_keys
+    register: check_deploy_authorized_keys
+    tags:
+     - deployer
+
+  - name: Deploy User | Copy authorized_keys from {{ ansible_user_id }}
+    # Seed the deploy user's keys ONLY when the file doesn't exist yet —
+    # unconditional copy clobbers keys provisioned later (authorized_key
+    # lines) and makes copy/chown/authorize a changed-every-run cycle.
+    ansible.builtin.copy:
+      src: "/home/{{ ansible_user_id }}/.ssh/authorized_keys"
+      dest: "{{ home }}/.ssh/authorized_keys"
+      remote_src: true
+      mode: "0600"
+    become: true
+    when: >
+      option_copy_initial_authorized_keys and
+      check_authorized_keys.stat.exists and
+      not check_deploy_authorized_keys.stat.exists
     tags:
      - deployer
 
   - name: Deploy User | Copy authorized_keys from root
-    ansible.builtin.command: cp /root/.ssh/authorized_keys {{ home }}/.ssh/authorized_keys
+    ansible.builtin.copy:
+      src: /root/.ssh/authorized_keys
+      dest: "{{ home }}/.ssh/authorized_keys"
+      remote_src: true
+      mode: "0600"
     become: true
     when: option_copy_initial_authorized_keys and ansible_user_id == "root"
     tags:
@@ -73,7 +97,7 @@
   - name: Deploy User | Set permission on authorized_keys
     ansible.builtin.file:
       path: "{{ home }}/.ssh/authorized_keys"
-      mode: 0600
+      mode: "0600"
       owner: "{{ theuser }}"
       group: "{{ thegroup }}"
     become: true

@@ -4,7 +4,7 @@ box-example/roles
 tempfile
 local*.sh
 .idea
-__pycache__
+__pycache__/
 **/*/__pycache__
 *.pyc
 */**/.terraform
@@ -25,4 +25,6 @@ roles/**/.ansible-lint
 meta/.galaxy_install_info
 result.sarif
 auto-patch.sh
-molecule/update_deps.sh
+.aid*
+.ansible
+.agents/

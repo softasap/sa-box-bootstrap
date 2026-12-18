@@ -1,21 +1,27 @@
 ---
   - name: FirewallD | Enable it
+    # started rather than restarted: restarted reports changed every run and
+    # bounces the daemon for no reason. Rule changes are applied by the
+    # permanent firewalld tasks below plus the reload at the end.
     ansible.builtin.service:
       name: "firewalld"
-      state: restarted
+      state: started
       enabled: "yes"
     become: true
     tags:
       - firewalld
 
-  - name: FirewallD | Configure incoming/outgoing defaults
-    ansible.builtin.template:
-      src: "{{ role_dir }}/templates/firewalld/zone_public.xml.j2"
-      dest: "/etc/firewalld/zones/public.xml"
-      mode: "u=rw,g=r,o=r"
-    become: true
-    tags:
-      - firewalld
+  # Firewalld is configured declaratively from role variables through the
+  # firewalld module. Ansible never writes /etc/firewalld/zones/*.xml: the old
+  # static zone template only stubbed the ssh service (the public-zone default,
+  # also covered by the port-22 rich rule) and fought firewalld's own
+  # re-serialization, breaking idempotence and dropping rules on reconverge.
+  # Portable, backend-agnostic inputs (shared with the ufw path):
+  #   ufw_rules_allow            -> accept port/proto
+  #   ufw_rules_allow_from_hosts -> accept port/proto from a source address
+  #   whitelistedips             -> accept all traffic from a source address
+  # Full firewalld-specific depth (services, forwards, masquerade, limits,
+  # drops, ...) is available via the raw firewalld_extra_rich_rules list.
 
   - name: FirewallD | Configure rules to allow incoming traffic
     ansible.posix.firewalld:
@@ -48,6 +54,17 @@
     become: true
     tags:
       - ufw
+
+  - name: FirewallD | Apply extra custom rich rules
+    ansible.posix.firewalld:
+      rich_rule: "{{ item }}"
+      permanent: true
+      state: enabled
+    with_items: "{{ firewalld_extra_rich_rules | default([]) }}"
+    when: firewalld_extra_rich_rules is defined
+    become: true
+    tags:
+      - firewalld
 
 
   - name: FirewallD | Reload
