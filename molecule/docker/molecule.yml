@@ -3,29 +3,24 @@ dependency:
   name: galaxy
 driver:
   name: docker
+# Non-systemd keep-alive PID1 + private cgroup ns (no host /sys/fs/cgroup bind):
+# the old privileged systemd + cgroupns=host + rw cgroupfs combination killed
+# the host user session/user@1000 during `docker rm`. Ansible runs via docker
+# exec; role services are gated by docker_test.
 platforms:
   - name: ubuntu2404
     image: "geerlingguy/docker-ubuntu2404-ansible:latest"
-    command: ${MOLECULE_DOCKER_COMMAND:-""}
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    cgroupns_mode: host
+    command: ${MOLECULE_DOCKER_COMMAND:-"sleep infinity"}
     privileged: true
     pre_build_image: true
   - name: ubuntu2604
     image: "geerlingguy/docker-ubuntu2604-ansible:latest"
-    command: ${MOLECULE_DOCKER_COMMAND:-""}
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    cgroupns_mode: host
+    command: ${MOLECULE_DOCKER_COMMAND:-"sleep infinity"}
     privileged: true
     pre_build_image: true
   - name: rockylinux9
     image: "geerlingguy/docker-rockylinux9-ansible:latest"
-    command: ${MOLECULE_DOCKER_COMMAND:-""}
-    volumes:
-      - /sys/fs/cgroup:/sys/fs/cgroup:rw
-    cgroupns_mode: host
+    command: ${MOLECULE_DOCKER_COMMAND:-"sleep infinity"}
     privileged: true
     pre_build_image: true
 provisioner:
@@ -39,6 +34,11 @@ provisioner:
         role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
       rockylinux9:
         role_under_test: ${MOLECULE_TEST_ROLE:-role_under_test}
+        # geerlingguy Rocky image locks the root password and its sudo/PAM
+        # account management fails ("Authentication service cannot retrieve
+        # authentication info"); root `su` (pam_rootok) works. Route become
+        # through su for the root docker/exec connection.
+        ansible_become_method: su
 verifier:
   name: ansible
 scenario:

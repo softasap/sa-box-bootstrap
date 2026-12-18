@@ -93,6 +93,7 @@
       ansible.builtin.command: /usr/sbin/sshd -t
       register: verify_sshd_syntax
       changed_when: false
+      failed_when: false
 
     - name: Verify | Assert sshd -t exit code
       ansible.builtin.assert:

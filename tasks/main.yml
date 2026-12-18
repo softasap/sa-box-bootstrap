@@ -48,6 +48,7 @@
     ansible.builtin.lineinfile:
       dest: /etc/hosts
       line: "127.0.0.1 {{ hostname }}"
+    when: docker_test is not defined
     become: true
 
   - name: Bootstrap | Set hostname
@@ -56,6 +57,7 @@
     # never-idempotent `shell: hostname` + lineinfile pair.
     ansible.builtin.hostname:
       name: "{{ hostname }}"
+    when: docker_test is not defined
     become: true
 
   - name: Bootstrap | Install tzdata (Alpine minimal images ship without it)
@@ -65,14 +67,22 @@
     when: ansible_os_family == "Alpine"
     become: true
 
+  # RTC/hardware-clock timezone provisioning is a VM/bare-metal operation. In
+  # containers (docker_test) there is no RTC and, under the keep-alive PID1, no
+  # systemd/timedatectl, so the timezone module's hwclock path fails and the
+  # tzdata reconfigure is unnecessary. Containers use the image TZ; real VMs
+  # and bare metal run this unchanged.
   - name: Bootstrap | Set default timezone to {{ timezone }}
     community.general.timezone:
       name: "{{ timezone | default('UTC') }}"
+    when: docker_test is not defined
     become: true
 
   - name: Bootstrap | Reconfigure timezone data
     ansible.builtin.command: dpkg-reconfigure -f noninteractive tzdata
-    when: ansible_os_family == "Debian"
+    when:
+      - ansible_os_family == "Debian"
+      - docker_test is not defined
     changed_when: false
     become: true
 
@@ -82,6 +92,7 @@
       regexp:   '^127\.0\.1\.1(.*)$'
       line:     '{{ ansible_default_ipv4.address | default(''127.0.1.1'') }}\1'
       backrefs: true
+    when: docker_test is not defined
     become: true
 
   - name: Option firewall

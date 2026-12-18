@@ -14,8 +14,24 @@
       ansible.builtin.include_vars:
         file: "../default/vars/molecule_vars.yml"
 
-    # geerlingguy containers ship without sshd — the role's hardening
-    # targets /etc/ssh/sshd_config, so the file must exist to be configured.
+    # geerlingguy images ship stale/empty apt lists — refresh BEFORE any
+    # package install or openssh-server is reported "not available".
+    # cache_valid_time keeps idempotence green; retries ride out
+    # unattended-upgrades holding the dpkg lock. This pre_task carries its own
+    # become: it is NOT inherited by the role.
+    - name: Refresh apt package lists
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 86400
+      become: true
+      retries: 5
+      delay: 30
+      register: apt_refresh
+      until: apt_refresh is not failed
+      when: ansible_pkg_mgr == 'apt'
+
+    # geerlingguy containers ship without sshd — the role's hardening targets
+    # /etc/ssh/sshd_config, so the package + config must exist.
     - name: Install openssh-server (hardening target)
       ansible.builtin.package:
         name: openssh-server
@@ -34,6 +50,18 @@
       become: true
       changed_when: false
 
+    # Debian/Ubuntu sshd -t needs the runtime privilege-separation dir
+    # /run/sshd, normally created by systemd-tmpfiles or the ssh init script.
+    # The keep-alive container boots neither, so create it for the verifier.
+    - name: Ensure sshd privilege separation runtime dir exists
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      become: true
+
     - name: Display role under test
       ansible.builtin.debug:
         var: role_under_test
@@ -41,21 +69,6 @@
     - name: Display OS family
       ansible.builtin.debug:
         var: ansible_os_family
-
-    # geerlingguy images ship with empty/stale apt lists — refresh before the
-    # role installs packages. cache_valid_time keeps idempotence green;
-    # retries ride out unattended-upgrades holding the dpkg lock.
-    # This pre_task carries its own become: it is NOT inherited by the role.
-    - name: Refresh apt package lists
-      ansible.builtin.apt:
-        update_cache: true
-        cache_valid_time: 86400
-      become: true
-      retries: 5
-      delay: 30
-      register: apt_refresh
-      until: apt_refresh is not failed
-      when: ansible_pkg_mgr == 'apt'
 
   tasks:
     - name: Apply role under test
